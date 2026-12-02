@@ -248,7 +248,7 @@ function unmerge(ws: ExcelJS.Worksheet, range: string): void {
  * merged ranges, so the ones at or below the cut are taken apart and put
  * back where their rows went; ranges inside the cut go with it.
  */
-function removeRows(ws: ExcelJS.Worksheet, start: number, count: number): void {
+export function removeRows(ws: ExcelJS.Worksheet, start: number, count: number): void {
   if (count <= 0) return
   const end = start + count - 1
   const span = (range: string) => (range.match(/\d+/g) ?? []).map(Number)
@@ -269,6 +269,34 @@ function removeRows(ws: ExcelJS.Worksheet, start: number, count: number): void {
     const moved = top > end ? m.replace(/([A-Z]+)(\d+)/g, (_, col: string, row: string) => `${col}${Number(row) - count}`) : m
     ws.mergeCellsWithoutStyle(moved)
   }
+}
+
+/**
+ * Gives `row` the bottom rules of `from`: the line a form closes its ruled rows
+ * with, for when the rows after `row` are about to go.
+ */
+export function closeRowsWith(ws: ExcelJS.Worksheet, row: number, from: number): void {
+  if (row === from) return
+  for (let c = 1; c <= ws.columnCount; c++) {
+    const bottom = ws.getCell(from, c).border?.bottom
+    if (!bottom?.style) continue
+    const cell = ws.getCell(row, c)
+    cell.style = { ...cell.style, border: { ...cell.style.border, bottom: { ...bottom } } }
+  }
+}
+
+/** The last row with anything on it, a value or a rule: where printing stops. */
+export function lastUsedRow(ws: ExcelJS.Worksheet): number {
+  let last = 1
+  // includeEmpty: a cell carrying only a rule counts as empty otherwise
+  ws.eachRow({ includeEmpty: true }, (row, r) => {
+    row.eachCell({ includeEmpty: true }, (cell) => {
+      const b = cell.border
+      const ruled = !!(b?.top?.style || b?.bottom?.style || b?.left?.style || b?.right?.style)
+      if ((cell.value !== null && cell.value !== undefined && cell.value !== '') || ruled) last = Math.max(last, r)
+    })
+  })
+  return last
 }
 
 export async function toForm(workbook: ExcelJS.Workbook, filename: string): Promise<FilledForm> {

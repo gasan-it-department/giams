@@ -172,9 +172,18 @@ export function Spreadsheets() {
     const workbook = new Excel.Workbook()
     await workbook.xlsx.load(original.current.slice(0))
     const ws = workbook.getWorksheet(sheetName)
+    // the editor drops shrink-to-fit; the file still has it, and the print
+    // shrinks those cells' text the way Excel would
+    const shrink = new Set<string>()
+    ws?.eachRow({ includeEmpty: false }, (row, r) => {
+      row.eachCell({ includeEmpty: false }, (cell, c) => {
+        if (cell.alignment?.shrinkToFit) shrink.add(`${r - 1}_${c - 1}`)
+      })
+    })
     return {
       orientation: ws?.pageSetup.orientation === 'landscape' ? 'landscape' : 'portrait',
       paperSize: typeof ws?.pageSetup.paperSize === 'number' ? ws.pageSetup.paperSize : undefined,
+      shrink,
     }
   }
 

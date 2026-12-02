@@ -1,6 +1,8 @@
 import type ExcelJS from 'exceljs'
 import type { BookLine, BookPage, TrialBalancePage } from '@/queries/books'
-import { isPositive, loadTemplate, money, toForm, type FilledForm } from '@/lib/excelForms'
+import {
+  closeRowsWith, isPositive, lastUsedRow, loadTemplate, money, removeRows, toForm, type FilledForm,
+} from '@/lib/excelForms'
 import { saveFile, XLSX_TYPE } from '@/lib/saveFile'
 import type { Amount } from '@/lib/money'
 
@@ -98,6 +100,15 @@ export async function buildBookWorkbook(book: Book, page: BookPage, period: { fr
     if (book === 'CRJ') mergeIfFilled(ws, `E${r}`, `E${r}:F${r}`)
   })
 
+  // only the rows the month uses: the empty ruled ones under them go, and
+  // the last line written closes the table the way the form's last row did
+  const ruled = BODY[book].last - first + 1
+  const used = Math.max(1, rows.length)
+  if (used < ruled) {
+    closeRowsWith(ws, first + used - 1, BODY[book].last)
+    removeRows(ws, first + used, ruled - used)
+  }
+
   fitToPage(ws, book === 'GJ' ? 'portrait' : 'landscape', HEADING_ROWS[book])
   return toForm(workbook, `${SHEET[book]} ${month}.xlsx`)
 }
@@ -141,11 +152,28 @@ export async function buildTrialBalanceWorkbook(page: TrialBalancePage): Promise
     last += missing.length
   }
 
+  const filled = new Set<number>()
   for (const line of page.lines) {
     const r = rowOf.get(line.account_code)
     if (!r) continue
     if (isPositive(line.debit_balance)) money(ws.getCell(`E${r}`), line.debit_balance)
     if (isPositive(line.credit_balance)) money(ws.getCell(`F${r}`), line.credit_balance)
+    if (isPositive(line.debit_balance) || isPositive(line.credit_balance)) filled.add(r)
+  }
+
+  // only the accounts with a balance: the rest of the office's list goes.
+  // From the bottom up, a run of empty rows at a time, so the rows still to
+  // look at keep their numbers
+  // (an empty trial balance still keeps one row)
+  const keep = filled.size ? filled : new Set([FIRST])
+  closeRowsWith(ws, Math.max(...keep), last)
+  for (let r = last; r >= FIRST; ) {
+    if (keep.has(r)) { r--; continue }
+    let top = r
+    while (top - 1 >= FIRST && !keep.has(top - 1)) top--
+    removeRows(ws, top, r - top + 1)
+    last -= r - top + 1
+    r = top - 1
   }
 
   // the total row sits right under the list; its sums cover the list as it is now
@@ -336,21 +364,41 @@ function shiftRows(range: string, by: number): string {
   return range.replace(/([A-Z]+)(\d+)/g, (_, col: string, row: string) => `${col}${Number(row) + by}`)
 }
 
+/** paper sizes by Excel's code, inches, short side first */
+const PAPER: Record<number, [number, number]> = { 1: [8.5, 11], 5: [8.5, 14], 9: [8.27, 11.69], 14: [8.5, 13] }
+const SIDE_MARGIN = 0.3
+
 /**
  * One page wide and as many pages tall as the book needs, with the column
  * headings at the top of each; a short month still fits its one sheet.
+ *
+ * The zoom is worked out here from the column widths, not left to Excel's
+ * fit-to-width: that rounds its zoom and, at some sheet lengths, loses the
+ * last column (the receipts' CREDIT went missing on a short month).
  */
 function fitToPage(ws: ExcelJS.Worksheet, orientation: 'portrait' | 'landscape', headings: string): void {
   ws.pageSetup.orientation = orientation
-  ws.pageSetup.fitToPage = true
-  ws.pageSetup.fitToWidth = 1
-  ws.pageSetup.fitToHeight = 0
   ws.pageSetup.printTitlesRow = headings
-  // without a named range Excel's automatic height dropped the last column
-  // (the receipts' CREDIT); this pins the whole form, every added row included
-  ws.pageSetup.printArea = `A1:${columnLetter(ws.columnCount)}${ws.rowCount}`
+  const lastCol = ws.columnCount
+  ws.pageSetup.printArea = `A1:${columnLetter(lastCol)}${lastUsedRow(ws)}`
+
+  // Excel draws a column of width w (in characters) about 7w + 5 pixels wide
+  const defaultWidth = ws.properties.defaultColWidth ?? 8.43
+  let widthPt = 0
+  for (let c = 1; c <= lastCol; c++) {
+    const col = ws.getColumn(c)
+    if (!col.hidden) widthPt += (Math.round((col.width ?? defaultWidth) * 7) + 5) * 0.75
+  }
+  const [short, long] = PAPER[Number(ws.pageSetup.paperSize)] ?? PAPER[1]!
+  const printablePt = ((orientation === 'portrait' ? short : long) - 2 * SIDE_MARGIN) * 72
+  ws.pageSetup.fitToPage = false
+  // under the exact fit: printed columns run a few percent wider than their
+  // screen widths (Excel checked: 4% short still broke the general journal
+  // onto two pages), and the last column must never fall off
+  ws.pageSetup.scale = Math.max(10, Math.min(100, Math.floor((printablePt / Math.max(widthPt, 1)) * 90)))
+
   ws.pageSetup.horizontalCentered = true
-  ws.pageSetup.margins = { left: 0.3, right: 0.3, top: 0.4, bottom: 0.4, header: 0.2, footer: 0.2 }
+  ws.pageSetup.margins = { left: SIDE_MARGIN, right: SIDE_MARGIN, top: 0.4, bottom: 0.4, header: 0.2, footer: 0.2 }
 }
 /**
  * A JEV number as a book writes it: "JEV-2026-11-00001" -> "11-00001". The

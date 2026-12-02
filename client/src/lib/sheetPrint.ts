@@ -15,6 +15,8 @@ export interface PrintSetup {
   orientation: Orientation
   /** Excel's paper code: 1 Letter, 5 Legal, 9 A4, 14 Folio (8.5 x 13). */
   paperSize?: number
+  /** cells ("row_col", from 0) the file marks shrink-to-fit, which the editor doesn't keep */
+  shrink?: Set<string>
 }
 
 // inches, portrait
@@ -81,7 +83,16 @@ export function sheetHtml(sheet: Sheet, setup: PrintSetup): string {
       const cs = cell?.mc?.cs ?? 1
       const span = cs > 1 ? cols.filter((x) => x >= c && x < c + cs).length : 1
       const rowSpan = rs > 1 ? countVisible(r, rs, rowHidden) : 1
-      cells.push(td(cell, r, c, rs, cs, span, rowSpan, borders))
+      // what Excel does with text wider than its cell: it runs on over empty
+      // cells to the right, and shrinks (the forms' cells are shrink-to-fit,
+      // which the editor doesn't keep) when the next cell has something in it
+      const spanned = cols.filter((x) => x >= c && x < c + cs)
+      const room = spanned.reduce((sum, x) => sum + width(x), 0)
+      const next = cols.find((x) => x >= c + cs)
+      const nextCell = next === undefined ? null : data[r]?.[next] ?? null
+      const crowded = !!nextCell && (displayText(nextCell) !== '' || !!nextCell.mc)
+      const shrink = setup.shrink?.has(`${r}_${c}`) ?? false
+      cells.push(td(cell, r, c, rs, cs, span, rowSpan, borders, { room, crowded, shrink }))
     }
     rows.push(`<tr style="height:${height(r)}px">${cells.join('')}</tr>`)
   }
@@ -100,7 +111,10 @@ tr { break-inside: avoid; page-break-inside: avoid; }
 </style></head><body><table><colgroup>${colgroup}</colgroup><tbody>${rows.join('')}</tbody></table></body></html>`
 }
 
-function td(cell: Cell | null, r: number, c: number, rs: number, cs: number, span: number, rowSpan: number, borders: Map<string, Sides>): string {
+function td(
+  cell: Cell | null, r: number, c: number, rs: number, cs: number, span: number, rowSpan: number,
+  borders: Map<string, Sides>, fit: { room: number; crowded: boolean; shrink: boolean },
+): string {
   const css: string[] = []
   // a merged block takes its outer edges from the cells along them
   const edge = (side: keyof Sides) => {
@@ -130,9 +144,22 @@ function td(cell: Cell | null, r: number, c: number, rs: number, cs: number, spa
     if (cell.it) css.push('font-style:italic')
     const deco = [cell.un ? 'underline' : '', cell.cl ? 'line-through' : ''].filter(Boolean).join(' ')
     if (deco) css.push(`text-decoration:${deco}`)
-    if (cell.fs) css.push(`font-size:${Number(cell.fs)}pt`)
+    const family = typeof cell.ff === 'string' && cell.ff ? cell.ff.replace(/['"]/g, '') : 'Arial'
+    let size = cell.fs ? Number(cell.fs) : 10
+    const wraps = String(cell.tb ?? '') === '2'
+    // left-aligned text may run on; centred or right-aligned would spill both ways
+    const leftAligned = cell.ht === undefined || cell.ht === null ? !numeric : Number(cell.ht) === 1
+    if (text && !wraps && (fit.shrink || fit.crowded || !leftAligned || cs > 1)) {
+      const room = fit.room - 4 // the cell's padding
+      const wide = textWidth(text, `${cell.it ? 'italic ' : ''}${cell.bl ? 'bold ' : ''}${size}pt '${family}'`)
+      if (wide > room && room > 0) {
+        size = Math.max(size * 0.5, Math.floor((size * room / wide) * 10) / 10)
+        css.push('overflow:hidden')
+      }
+    }
+    if (cell.fs || size !== 10) css.push(`font-size:${size}pt`)
     // single quotes: this sits inside a double-quoted style attribute
-    if (cell.ff && typeof cell.ff === 'string') css.push(`font-family:'${cell.ff.replace(/['"]/g, '')}',Arial,sans-serif`)
+    if (cell.ff && typeof cell.ff === 'string') css.push(`font-family:'${family}',Arial,sans-serif`)
     if (cell.fc) css.push(`color:${cell.fc}`)
     if (cell.bg) css.push(`background:${cell.bg}`)
     const ht = cell.ht === undefined || cell.ht === null ? null : Number(cell.ht)
@@ -143,6 +170,16 @@ function td(cell: Cell | null, r: number, c: number, rs: number, cs: number, spa
   const wrap = cell && String(cell.tb ?? '') === '2' ? ' class="wrap"' : ''
   const spans = `${span > 1 ? ` colspan="${span}"` : ''}${rowSpan > 1 ? ` rowspan="${rowSpan}"` : ''}`
   return `<td${spans}${wrap}${css.length ? ` style="${css.join(';')}"` : ''}>${esc(text)}</td>`
+}
+
+let measurer: CanvasRenderingContext2D | null = null
+
+/** how wide `text` is in px at a CSS font, as the page will draw it */
+function textWidth(text: string, font: string): number {
+  measurer ??= document.createElement('canvas').getContext('2d')
+  if (!measurer) return 0
+  measurer.font = font
+  return Math.max(...text.split('\n').map((line) => measurer!.measureText(line).width))
 }
 
 function displayText(cell: Cell): string {
