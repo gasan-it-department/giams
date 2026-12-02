@@ -146,7 +146,7 @@ export function NewJournalEntry() {
     try {
       kept = { fundId, journalType, entryDate, particulars, lines }
       await editInSpreadsheet(
-        () => buildJevWorkbook({ jevNo: null, date: entryDate, explanation: particulars, lines: printLines, totalDebit, totalCredit }),
+        () => buildJevWorkbook({ jevNo: null, date: entryDate, journalType, explanation: particulars, lines: printLines, totalDebit, totalCredit }),
         { label: 'Back to the voucher', path: '/books/new' },
       )
     } catch (e) {
@@ -180,6 +180,7 @@ export function NewJournalEntry() {
                 void downloadJevExcel({
                   jevNo: null,
                   date: entryDate,
+                  journalType,
                   explanation: particulars,
                   lines: printLines,
                   totalDebit,

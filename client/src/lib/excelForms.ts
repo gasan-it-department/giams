@@ -30,6 +30,8 @@ export interface JevExcelLine {
 export interface JevExcelData {
   jevNo: string | null
   date: string
+  /** GJ, CRJ, CKDJ or CDJ: ticks its box on the form */
+  journalType?: string
   /** what the entry is for: written under the accounts, as the form's column says */
   explanation?: string
   lines: JevExcelLine[]
@@ -42,12 +44,26 @@ const JEV = {
   sheet: 'JEV',
   no: 'J5',
   date: 'J6',
+  lgu: 'B5',
+  lguLine: 'B5:H5',
+  types: 'B8',
+  totalLabel: 'B29:G29',
   firstRow: 13,
   lastRow: 28,
   totalDebit: 'H29',
   totalCredit: 'K29',
   cell: (col: string, row: number) => `${col}${row}`,
 } as const
+
+/** the LGU line, as the printed voucher has it */
+export const LGU_NAME = 'Municipality of Gasan'
+
+const JOURNAL_TYPES = [
+  ['CRJ', 'Collection'],
+  ['CKDJ', 'Check Disbursement'],
+  ['CDJ', 'Cash Disbursement'],
+  ['GJ', 'Others'],
+] as const
 
 /**
  * Builds the filled JEV workbook and prompts the browser to save it.
@@ -75,7 +91,56 @@ export async function buildJevWorkbook(data: JevExcelData): Promise<FilledForm> 
   if (!sheet) throw new Error('The JEV sheet is missing from the form template.')
 
   sheet.getCell(JEV.no).value = data.jevNo ?? ''
-  sheet.getCell(JEV.date).value = data.date
+  // J is a sliver of a column: centred, the date ran under "Date:" and lost
+  // its year. Left-aligned it runs on into the empty K and L
+  const date = sheet.getCell(JEV.date)
+  date.value = data.date
+  date.style = { ...date.style, alignment: { ...date.style.alignment, horizontal: 'left' } }
+
+  // merges here and below keep each cell's own borders; plain mergeCells
+  // copies the first cell's onto the rest and drops the right-hand rules
+
+  // the template draws the LGU line, the type boxes and "T O T A L" as
+  // shapes, which neither the spreadsheet editor nor the download keeps:
+  // written into the cells instead
+  sheet.mergeCellsWithoutStyle(JEV.lguLine)
+  const lgu = sheet.getCell(JEV.lgu)
+  lgu.value = LGU_NAME
+  lgu.style = {
+    ...lgu.style,
+    // accounting underline: ExcelJS writes a plain single one with no kind
+    // named, and the spreadsheet editor then reads it as none
+    font: { name: 'Times New Roman', size: 10, underline: 'singleAccounting' },
+    alignment: { horizontal: 'center', vertical: 'bottom' },
+  }
+
+  const types = sheet.getCell(JEV.types)
+  types.value = JOURNAL_TYPES
+    .map(([code, label]) => `${data.journalType === code ? '☑' : '☐'} ${label}`)
+    .join('            ')
+  types.style = { ...types.style, alignment: { ...types.style.alignment, horizontal: 'center' } }
+
+  unmerge(sheet, 'F29:G29')
+  sheet.mergeCellsWithoutStyle(JEV.totalLabel)
+  const total = sheet.getCell('B29')
+  total.value = 'T O T A L   ➡'
+  total.style = {
+    ...total.style,
+    font: { name: 'Times New Roman', size: 11, bold: true },
+    alignment: { horizontal: 'center', vertical: 'middle' },
+  }
+
+  // the signature rules are shapes too: a line over each name, centred
+  for (const range of ['C33:D33', 'H33:K33']) {
+    sheet.mergeCellsWithoutStyle(range)
+    const { top, left, right } = bounds(sheet, range)
+    for (let c = left; c <= right; c++) {
+      const cell = sheet.getCell(top, c)
+      cell.style = { ...cell.style, border: { ...cell.style.border, top: { style: 'thin' } } }
+    }
+    const label = sheet.getCell(top, left)
+    label.style = { ...label.style, alignment: { ...label.style.alignment, horizontal: 'center' } }
+  }
 
   const rows = JEV.lastRow - JEV.firstRow + 1
   data.lines.slice(0, rows).forEach((line, i) => {
@@ -89,9 +154,28 @@ export async function buildJevWorkbook(data: JevExcelData): Promise<FilledForm> 
   // "Accounts and Explanation": the explanation goes a line under the last
   // account, when the form still has room for it
   const explanation = data.explanation?.trim()
-  const explanationRow = JEV.firstRow + Math.min(data.lines.length, rows) + 1
-  if (explanation && explanationRow < JEV.lastRow) {
-    sheet.getCell(JEV.cell('C', explanationRow)).value = explanation
+  const written = Math.min(data.lines.length, rows)
+  const explanationRow = JEV.firstRow + written + 1
+  const explained = !!explanation && explanationRow <= JEV.lastRow
+  if (explained) {
+    // across the whole Accounts and Explanation column (C to E), not just C:D
+    const wide = `C${explanationRow}:E${explanationRow}`
+    if ((sheet.model.merges ?? []).includes(`C${explanationRow}:D${explanationRow}`)) {
+      unmerge(sheet, `C${explanationRow}:D${explanationRow}`)
+    }
+    sheet.mergeCellsWithoutStyle(wide)
+    const cell = sheet.getCell(JEV.cell('C', explanationRow))
+    cell.value = explanation
+    cell.style = {
+      ...cell.style,
+      alignment: { ...cell.style.alignment, wrapText: true, vertical: 'top', horizontal: 'left' },
+    }
+    // the row is a fixed height in the template: give it one line of height
+    // for each line the wrapped explanation takes (C:E holds ~1 character a
+    // unit of column width in the form's 10pt Times)
+    const width = 1.1 * ['C', 'D', 'E'].reduce((sum, col) => sum + (sheet.getColumn(col).width ?? 9), 0)
+    const wrapped = explanation.split('\n').reduce((n, part) => n + Math.max(1, Math.ceil(part.length / width)), 0)
+    sheet.getRow(explanationRow).height = Math.max(15, wrapped * 13)
   }
 
   money(sheet.getCell(JEV.totalDebit), data.totalDebit)
@@ -119,8 +203,72 @@ export async function buildJevWorkbook(data: JevExcelData): Promise<FilledForm> 
     if (ws.name !== JEV.sheet) workbook.removeWorksheet(ws.id)
   }
 
+  // only the rows the entry uses: its lines, the gap and the explanation.
+  // last, so the totals and signatures written above move up with their rows
+  const used = Math.max(1, explained ? explanationRow - JEV.firstRow + 1 : written)
+  removeRows(sheet, JEV.firstRow + used, rows - used)
+  // the form closes its ruled rows with a medium line over TOTAL (row 28's);
+  // the last row kept takes it over
+  const lastKept = JEV.firstRow + used - 1
+  for (const col of 'BCDEFGHIJKL') {
+    const cell = sheet.getCell(JEV.cell(col, lastKept))
+    cell.style = { ...cell.style, border: { ...cell.style.border, bottom: { style: 'medium' } } }
+  }
+
   const name = data.jevNo ? `JEV-${data.jevNo}` : `JEV-${data.date}`
   return toForm(workbook, `${name}.xlsx`)
+}
+
+/** a range's corners as row and column numbers, "C33:D33" -> 33, 3, 33, 4 */
+function bounds(ws: ExcelJS.Worksheet, range: string) {
+  const [first = range, last = first] = range.split(':')
+  const from = ws.getCell(first)
+  const to = ws.getCell(last)
+  return { top: Number(from.row), left: Number(from.col), bottom: Number(to.row), right: Number(to.col) }
+}
+
+/** unMergeCells wipes the borders of every cell in the range; these keep theirs */
+function unmerge(ws: ExcelJS.Worksheet, range: string): void {
+  const { top, left, bottom, right } = bounds(ws, range)
+  const kept: [number, number, Partial<ExcelJS.Borders>][] = []
+  for (let r = top; r <= bottom; r++) {
+    for (let c = left; c <= right; c++) {
+      kept.push([r, c, { ...ws.getCell(r, c).border }])
+    }
+  }
+  ws.unMergeCells(range)
+  for (const [r, c, border] of kept) {
+    const cell = ws.getCell(r, c)
+    cell.style = { ...cell.style, border }
+  }
+}
+
+/**
+ * Takes rows out and closes the gap. ExcelJS moves the cells but not the
+ * merged ranges, so the ones at or below the cut are taken apart and put
+ * back where their rows went; ranges inside the cut go with it.
+ */
+function removeRows(ws: ExcelJS.Worksheet, start: number, count: number): void {
+  if (count <= 0) return
+  const end = start + count - 1
+  const span = (range: string) => (range.match(/\d+/g) ?? []).map(Number)
+  const affected = (ws.model.merges ?? []).filter((m) => Math.max(...span(m)) >= start)
+  affected.forEach((m) => unmerge(ws, m))
+  const lastRow = ws.rowCount
+  ws.spliceRows(start, count)
+  // splice leaves the borders on the rows it emptied at the bottom
+  for (let r = lastRow - count + 1; r <= lastRow; r++) {
+    ws.getRow(r).eachCell({ includeEmpty: true }, (cell) => {
+      cell.value = null
+      cell.style = {}
+    })
+  }
+  for (const m of affected) {
+    const [top, bottom] = [Math.min(...span(m)), Math.max(...span(m))]
+    if (top >= start && bottom <= end) continue
+    const moved = top > end ? m.replace(/([A-Z]+)(\d+)/g, (_, col: string, row: string) => `${col}${Number(row) - count}`) : m
+    ws.mergeCellsWithoutStyle(moved)
+  }
 }
 
 export async function toForm(workbook: ExcelJS.Workbook, filename: string): Promise<FilledForm> {
