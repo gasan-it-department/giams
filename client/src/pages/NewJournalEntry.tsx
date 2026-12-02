@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { FileSpreadsheet, Plus, Printer, Trash2, X } from 'lucide-react'
-import { downloadJevExcel } from '@/lib/excelForms'
+import { FileSpreadsheet, Loader2, Plus, Printer, Trash2, X } from 'lucide-react'
+import { buildJevWorkbook, downloadJevExcel } from '@/lib/excelForms'
+import { useEditInSpreadsheet } from '@/lib/sheetHandoff'
 import { ErrorNotice } from '@/components/ErrorNotice'
 import { compareAmounts, formatAmount, isZero, sumAmounts, type Amount } from '@/lib/money'
 import { AccountSelect } from '@/components/AccountSelect'
@@ -51,17 +52,41 @@ function blankLine(): DraftLine {
   return { key: nextKey++, accountId: '', accountLabel: '', accountCode: '', debit: '', credit: '', particulars: '' }
 }
 
+/**
+ * The voucher as it was when its form went off to Spreadsheets (Edit and
+ * print), so coming back finds it as it was left. Held in memory for that
+ * one trip; a fresh visit starts blank.
+ */
+interface Kept {
+  fundId: string
+  journalType: string
+  entryDate: string
+  particulars: string
+  lines: DraftLine[]
+}
+let kept: Kept | null = null
+
 export function NewJournalEntry() {
   const navigate = useNavigate()
   const can = useAuthStore((s) => s.can)
   const period = usePeriodRange()
+  const editInSpreadsheet = useEditInSpreadsheet()
+
+  // taken once, on arrival
+  const [restored] = useState(() => {
+    const k = kept
+    kept = null
+    return k
+  })
 
   const { data: funds } = useFunds()
-  const [fundId, setFundId] = useState('')
-  const [journalType, setJournalType] = useState<string>('GJ')
-  const [entryDate, setEntryDate] = useState(period.to)
-  const [particulars, setParticulars] = useState('')
-  const [lines, setLines] = useState<DraftLine[]>([blankLine(), blankLine()])
+  const [fundId, setFundId] = useState(restored?.fundId ?? '')
+  const [journalType, setJournalType] = useState<string>(restored?.journalType ?? 'GJ')
+  const [entryDate, setEntryDate] = useState(restored?.entryDate ?? period.to)
+  const [particulars, setParticulars] = useState(restored?.particulars ?? '')
+  const [lines, setLines] = useState<DraftLine[]>(restored?.lines ?? [blankLine(), blankLine()])
+  const [opening, setOpening] = useState(false)
+  const [openProblem, setOpenProblem] = useState<unknown>(null)
 
   const create = useCreateJournalEntry()
   const post = usePostJournalEntry()
@@ -115,6 +140,22 @@ export function NewJournalEntry() {
       credit: (l.credit || '0.00') as Amount,
     }))
 
+  async function editAndPrint() {
+    setOpening(true)
+    setOpenProblem(null)
+    try {
+      kept = { fundId, journalType, entryDate, particulars, lines }
+      await editInSpreadsheet(
+        () => buildJevWorkbook({ jevNo: null, date: entryDate, explanation: particulars, lines: printLines, totalDebit, totalCredit }),
+        { label: 'Back to the voucher', path: '/books/new' },
+      )
+    } catch (e) {
+      kept = null
+      setOpenProblem(e)
+      setOpening(false)
+    }
+  }
+
   return (
     <>
     <div className="no-print min-h-0 flex-1 overflow-auto">
@@ -125,17 +166,28 @@ export function NewJournalEntry() {
           <div className="no-print flex items-center gap-1">
             <button
               type="button"
+              onClick={() => void editAndPrint()}
+              disabled={opening}
+              title="Open this voucher on the office's Excel form in Spreadsheets, change anything, then print"
+              className="flex items-center gap-2 rounded-pill bg-accent-fill px-3 py-1 text-sm font-medium text-accent-ink hover:brightness-[0.97] disabled:opacity-60"
+            >
+              {opening ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Printer className="size-4" aria-hidden />}
+              {opening ? 'Opening…' : 'Edit and print'}
+            </button>
+            <button
+              type="button"
               onClick={() =>
                 void downloadJevExcel({
                   jevNo: null,
                   date: entryDate,
+                  explanation: particulars,
                   lines: printLines,
                   totalDebit,
                   totalCredit,
                 })
               }
-              title="Download this voucher as the office's Excel form, ready to print"
-              className="flex items-center gap-2 rounded-pill bg-accent-fill px-3 py-1 text-sm font-medium text-accent-ink hover:brightness-[0.97]"
+              title="Download this voucher as the office's Excel form"
+              className="flex items-center gap-2 rounded-pill px-3 py-1 text-sm hover:bg-hover"
             >
               <FileSpreadsheet className="size-4" aria-hidden />
               Excel form
@@ -280,6 +332,7 @@ export function NewJournalEntry() {
 
         {create.error && <div className="mt-4"><ErrorNotice error={create.error} /></div>}
         {post.error && <div className="mt-4"><ErrorNotice error={post.error} /></div>}
+        {openProblem != null && <div className="mt-4"><ErrorNotice error={openProblem} /></div>}
 
         <div className="mt-5 flex items-center gap-2 border-t border-line pt-4">
           <button

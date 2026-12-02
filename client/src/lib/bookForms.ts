@@ -1,6 +1,7 @@
 import type ExcelJS from 'exceljs'
 import type { BookLine, BookPage, TrialBalancePage } from '@/queries/books'
-import { isPositive, loadTemplate, money, save } from '@/lib/excelForms'
+import { isPositive, loadTemplate, money, toForm, type FilledForm } from '@/lib/excelForms'
+import { saveFile, XLSX_TYPE } from '@/lib/saveFile'
 import type { Amount } from '@/lib/money'
 
 /**
@@ -16,7 +17,7 @@ import type { Amount } from '@/lib/money'
  * nothing is ever cut off.
  */
 
-type Book = 'GJ' | 'CRJ' | 'CKDJ' | 'CDJ'
+export type Book = 'GJ' | 'CRJ' | 'CKDJ' | 'CDJ'
 
 const SHEET: Record<Book | 'TB', string> = { GJ: 'GL', CRJ: 'CRJ', CKDJ: 'CKDJ', CDJ: 'CDJ', TB: 'TB' }
 
@@ -36,6 +37,11 @@ const isCash = (code: string) => code.startsWith('1-01-')
 const isCashInBank = (code: string) => code.startsWith('1-01-02-') || code.startsWith('1-01-03-')
 
 export async function downloadBookExcel(book: Book, page: BookPage, period: { from: string; to: string }): Promise<void> {
+  const form = await buildBookWorkbook(book, page, period)
+  saveFile(new Blob([form.buffer], { type: XLSX_TYPE }), form.filename)
+}
+
+export async function buildBookWorkbook(book: Book, page: BookPage, period: { from: string; to: string }): Promise<FilledForm> {
   const workbook = await loadTemplate()
   const ws = sheet(workbook, SHEET[book])
   keepOnly(workbook, ws)
@@ -93,10 +99,15 @@ export async function downloadBookExcel(book: Book, page: BookPage, period: { fr
   })
 
   fitToPage(ws, book === 'GJ' ? 'portrait' : 'landscape', HEADING_ROWS[book])
-  await save(workbook, `${SHEET[book]} ${month}.xlsx`)
+  return toForm(workbook, `${SHEET[book]} ${month}.xlsx`)
 }
 
 export async function downloadTrialBalanceExcel(page: TrialBalancePage): Promise<void> {
+  const form = await buildTrialBalanceWorkbook(page)
+  saveFile(new Blob([form.buffer], { type: XLSX_TYPE }), form.filename)
+}
+
+export async function buildTrialBalanceWorkbook(page: TrialBalancePage): Promise<FilledForm> {
   const workbook = await loadTemplate()
   const ws = sheet(workbook, SHEET.TB)
   keepOnly(workbook, ws)
@@ -147,7 +158,7 @@ export async function downloadTrialBalanceExcel(page: TrialBalancePage): Promise
   ws.getCell(`F${total + 1}`).value = { formula: `E${total}-F${total}`, result: 0 }
 
   fitToPage(ws, 'portrait', HEADING_ROWS.TB)
-  await save(workbook, `Trial Balance ${page.as_of}.xlsx`)
+  return toForm(workbook, `Trial Balance ${page.as_of}.xlsx`)
 }
 
 // ── the journals, line by line ──────────────────────────────────────────────

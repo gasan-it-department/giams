@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react'
-import { FilePlus2, FileSpreadsheet, FolderOpen, Loader2, Save } from 'lucide-react'
+import { ArrowLeft, FilePlus2, FileSpreadsheet, FolderOpen, Loader2, Printer, Save } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
 import { Workbook, type WorkbookInstance } from '@fortune-sheet/react'
 import type { Sheet } from '@fortune-sheet/core'
 import { transformExcelToFortune, transformFortuneToExcel } from '@corbe30/fortune-excel'
@@ -9,6 +10,8 @@ import { EditorBoundary } from '@/components/EditorBoundary'
 import { ErrorNotice } from '@/components/ErrorNotice'
 import { saveFile, XLSX_TYPE } from '@/lib/saveFile'
 import { polishExport } from '@/lib/spreadsheetFile'
+import { printSheet, type PrintSetup } from '@/lib/sheetPrint'
+import { takeHandedForm, type WayBack } from '@/lib/sheetHandoff'
 
 /**
  * A spreadsheet editor for the office's own Excel files.
@@ -45,6 +48,7 @@ function copyName(name: string): string {
 
 export function Spreadsheets() {
   const sheetRef = useRef<WorkbookInstance>(null)
+  const navigate = useNavigate()
   const inputRef = useRef<HTMLInputElement>(null)
 
   const [sheets, setSheets] = useState<Sheet[] | null>(null)
@@ -52,7 +56,7 @@ export function Spreadsheets() {
   const [key, setKey] = useState(0)
   const [fileName, setFileName] = useState('')
   const [dirty, setDirty] = useState(false)
-  const [busy, setBusy] = useState<'opening' | 'saving' | null>(null)
+  const [busy, setBusy] = useState<'opening' | 'saving' | 'printing' | null>(null)
   const [failure, setFailure] = useState<unknown>(null)
   const [pending, setPending] = useState<File | 'blank' | null>(null)
   // sheets whose column widths and row heights still need applying
@@ -130,6 +134,47 @@ export function Spreadsheets() {
       setFailure(new Error(`${file.name} could not be opened. It may be damaged, password-protected, or an older .xls file; save it as .xlsx in Excel and try again.`))
     } finally {
       setBusy(null)
+    }
+  }
+
+  // a form sent here from the JEV or the Books (Edit and print) opens at once
+  const [wayBack, setWayBack] = useState<WayBack | null>(null)
+  useEffect(() => {
+    const handed = takeHandedForm()
+    if (!handed) return
+    setWayBack(handed.back)
+    void open(new File([handed.form.buffer], handed.form.filename))
+    // once, on arrival
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  /** The active sheet as a page: its paper and orientation from the file, if it says. */
+  async function print() {
+    const editor = sheetRef.current
+    if (!editor) return
+    setFailure(null)
+    setBusy('printing')
+    try {
+      const all = editor.getAllSheets()
+      const active = all.find((s) => String(s.status) === '1') ?? all[0]
+      if (!active) return
+      printSheet(active, await pageSetupOf(active.name))
+    } catch {
+      setFailure(new Error('The sheet could not be prepared for printing. Try Print again, or Save a copy and print it from Excel.'))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function pageSetupOf(sheetName: string): Promise<PrintSetup> {
+    if (!original.current) return { orientation: 'portrait' }
+    const { default: Excel } = await import('exceljs')
+    const workbook = new Excel.Workbook()
+    await workbook.xlsx.load(original.current.slice(0))
+    const ws = workbook.getWorksheet(sheetName)
+    return {
+      orientation: ws?.pageSetup.orientation === 'landscape' ? 'landscape' : 'portrait',
+      paperSize: typeof ws?.pageSetup.paperSize === 'number' ? ws.pageSetup.paperSize : undefined,
     }
   }
 
@@ -257,6 +302,16 @@ export function Spreadsheets() {
       {picker}
 
       <div className="no-print flex flex-wrap items-center gap-2 border-b border-line px-3 py-1.5">
+        {wayBack && (
+          <button
+            type="button"
+            onClick={() => navigate(wayBack.path)}
+            className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-pill py-1 pl-1.5 pr-3 text-sm text-ink-secondary hover:bg-hover"
+          >
+            <ArrowLeft className="size-4" aria-hidden />
+            {wayBack.label}
+          </button>
+        )}
         <FileSpreadsheet className="size-[18px] shrink-0 text-ok-ink" aria-hidden />
         <span className="min-w-0 truncate font-medium" title={fileName}>{fileName}</span>
         {dirty && <span className="shrink-0 text-xs text-ink-muted">Edited</span>}
@@ -277,6 +332,16 @@ export function Spreadsheets() {
           >
             <FilePlus2 className="size-4" aria-hidden />
             New
+          </button>
+          <button
+            type="button"
+            onClick={() => void print()}
+            disabled={busy !== null}
+            title="Print this sheet as it looks here"
+            className="flex items-center gap-2 whitespace-nowrap rounded-pill px-3 py-1 text-sm hover:bg-hover disabled:opacity-60"
+          >
+            {busy === 'printing' ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Printer className="size-4" aria-hidden />}
+            Print
           </button>
           <button
             type="button"

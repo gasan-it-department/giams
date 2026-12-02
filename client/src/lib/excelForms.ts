@@ -30,6 +30,8 @@ export interface JevExcelLine {
 export interface JevExcelData {
   jevNo: string | null
   date: string
+  /** what the entry is for: written under the accounts, as the form's column says */
+  explanation?: string
   lines: JevExcelLine[]
   totalDebit: Amount
   totalCredit: Amount
@@ -57,6 +59,17 @@ const JEV = {
  * upstream in exact centavos and passed in already summed.
  */
 export async function downloadJevExcel(data: JevExcelData): Promise<void> {
+  const form = await buildJevWorkbook(data)
+  saveFile(new Blob([form.buffer], { type: XLSX_TYPE }), form.filename)
+}
+
+/** A filled form, ready to download or to open in the spreadsheet editor. */
+export interface FilledForm {
+  buffer: ArrayBuffer
+  filename: string
+}
+
+export async function buildJevWorkbook(data: JevExcelData): Promise<FilledForm> {
   const workbook = await loadTemplate()
   const sheet = workbook.getWorksheet(JEV.sheet)
   if (!sheet) throw new Error('The JEV sheet is missing from the form template.')
@@ -72,6 +85,14 @@ export async function downloadJevExcel(data: JevExcelData): Promise<void> {
     if (isPositive(line.debit)) money(sheet.getCell(JEV.cell('H', row)), line.debit)
     if (isPositive(line.credit)) money(sheet.getCell(JEV.cell('K', row)), line.credit)
   })
+
+  // "Accounts and Explanation": the explanation goes a line under the last
+  // account, when the form still has room for it
+  const explanation = data.explanation?.trim()
+  const explanationRow = JEV.firstRow + Math.min(data.lines.length, rows) + 1
+  if (explanation && explanationRow < JEV.lastRow) {
+    sheet.getCell(JEV.cell('C', explanationRow)).value = explanation
+  }
 
   money(sheet.getCell(JEV.totalDebit), data.totalDebit)
   money(sheet.getCell(JEV.totalCredit), data.totalCredit)
@@ -99,7 +120,11 @@ export async function downloadJevExcel(data: JevExcelData): Promise<void> {
   }
 
   const name = data.jevNo ? `JEV-${data.jevNo}` : `JEV-${data.date}`
-  await save(workbook, `${name}.xlsx`)
+  return toForm(workbook, `${name}.xlsx`)
+}
+
+export async function toForm(workbook: ExcelJS.Workbook, filename: string): Promise<FilledForm> {
+  return { buffer: (await workbook.xlsx.writeBuffer()) as ArrayBuffer, filename }
 }
 
 export async function loadTemplate(): Promise<ExcelJS.Workbook> {

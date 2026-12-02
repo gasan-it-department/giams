@@ -3,7 +3,10 @@ import { useNavigate } from 'react-router-dom'
 import { BookOpen, Coins, FilePlus2, FileSpreadsheet, Loader2, Printer, Receipt, Wallet } from 'lucide-react'
 import { ListPage, type ListTab } from '@/components/ListPage'
 import { ErrorNotice } from '@/components/ErrorNotice'
-import { downloadBookExcel, downloadTrialBalanceExcel } from '@/lib/bookForms'
+import { buildBookWorkbook, buildTrialBalanceWorkbook, type Book } from '@/lib/bookForms'
+import type { FilledForm } from '@/lib/excelForms'
+import { saveFile, XLSX_TYPE } from '@/lib/saveFile'
+import { useEditInSpreadsheet } from '@/lib/sheetHandoff'
 import { FormHeading } from '@/components/FormHeading'
 import { Td, Th } from '@/components/FormTable'
 import { formatAmount } from '@/lib/money'
@@ -13,7 +16,7 @@ import {
 } from '@/queries/books'
 import { useAuthStore } from '@/stores/authStore'
 import { usePeriodRange } from '@/stores/periodStore'
-import { printForm, usePageSetup } from '@/lib/print'
+import { usePageSetup } from '@/lib/print'
 import { CertifiedCorrect } from '@/components/Signatures'
 
 /**
@@ -55,22 +58,34 @@ export function Books() {
   const active = tab === 'TB' ? trialBalance : book
   const rowCount = tab === 'TB' ? trialBalance.data?.lines.length : book.data?.lines.length
 
-  const [formBusy, setFormBusy] = useState(false)
+  const [formBusy, setFormBusy] = useState<'edit' | 'download' | null>(null)
   const [formProblem, setFormProblem] = useState<unknown>(null)
+  const editInSpreadsheet = useEditInSpreadsheet()
 
-  async function saveForm() {
-    setFormBusy(true)
+  /** The office's own sheet for this tab, filled with the period's lines. */
+  function buildForm(): Promise<FilledForm> {
+    if (tab === 'TB') {
+      if (!trialBalance.data) throw new Error('The trial balance is still loading.')
+      return buildTrialBalanceWorkbook(trialBalance.data)
+    }
+    if (!book.data) throw new Error('This book is still loading.')
+    return buildBookWorkbook(tab as Book, book.data, period)
+  }
+
+  async function formAction(kind: 'edit' | 'download') {
+    setFormBusy(kind)
     setFormProblem(null)
     try {
-      if (tab === 'TB') {
-        if (trialBalance.data) await downloadTrialBalanceExcel(trialBalance.data)
-      } else if (book.data) {
-        await downloadBookExcel(tab as 'GJ' | 'CRJ' | 'CKDJ' | 'CDJ', book.data, period)
+      if (kind === 'edit') {
+        await editInSpreadsheet(buildForm, { label: 'Back to Books', path: '/books' })
+      } else {
+        const form = await buildForm()
+        saveFile(new Blob([form.buffer], { type: XLSX_TYPE }), form.filename)
       }
     } catch (e) {
       setFormProblem(e)
     } finally {
-      setFormBusy(false)
+      setFormBusy(null)
     }
   }
 
@@ -104,23 +119,27 @@ export function Books() {
             the period there's nothing to send, so the buttons stay away */}
         {rowCount ? (
           <>
-          {/* the office's own sheet from Accounting forms.xlsx, filled in */}
+          {/* the office's own sheet from Accounting forms.xlsx, filled in:
+              opened in Spreadsheets to adjust and print, or downloaded */}
           <button
             type="button"
-            onClick={() => void saveForm()}
-            disabled={formBusy}
+            onClick={() => void formAction('edit')}
+            disabled={formBusy !== null}
+            title="Open the filled form in Spreadsheets to change anything, then print"
             className="ml-2 flex shrink-0 items-center gap-2 whitespace-nowrap rounded-pill px-3 py-1 text-sm hover:bg-hover disabled:opacity-60"
           >
-            {formBusy ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <FileSpreadsheet className="size-4" aria-hidden />}
-            {formBusy ? 'Preparing…' : 'Excel form'}
+            {formBusy === 'edit' ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Printer className="size-4" aria-hidden />}
+            {formBusy === 'edit' ? 'Opening…' : 'Edit and print'}
           </button>
           <button
             type="button"
-            onClick={printForm}
-            className="ml-2 flex shrink-0 items-center gap-2 whitespace-nowrap rounded-pill px-3 py-1 text-sm hover:bg-hover"
+            onClick={() => void formAction('download')}
+            disabled={formBusy !== null}
+            title="Download the filled form as an Excel file"
+            className="ml-2 flex shrink-0 items-center gap-2 whitespace-nowrap rounded-pill px-3 py-1 text-sm hover:bg-hover disabled:opacity-60"
           >
-            <Printer className="size-4" aria-hidden />
-            Print
+            {formBusy === 'download' ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <FileSpreadsheet className="size-4" aria-hidden />}
+            {formBusy === 'download' ? 'Preparing…' : 'Excel form'}
           </button>
           </>
         ) : null}
